@@ -1,0 +1,8 @@
+{
+	"public": {
+		"packages": {
+			"accounts": {"useHttpOnlyCookies": true},
+			"dynamic-import": {"useLocationOrigin": true}
+		}
+	}
+}
