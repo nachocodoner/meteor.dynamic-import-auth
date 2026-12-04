@@ -4,7 +4,9 @@
 import type { IncomingMessage } from 'http';
 
 export interface DynamicImportAuthServerOptions {
-	/** Called per module, including for anonymous users. All modules in a response must be allowed. Default: require login. */
+	/** Called with a slash-prefixed source path, e.g. `/imports/help/Page.vue`. A signed-out request has a null
+	 * userId. Return true (or a promise resolving to true) to allow that module. Every module in a Meteor batch
+	 * or Rspack chunk must pass. Omit the callback to require login for all modules the package protects. */
 	authorize?: ((userId: string | null, req: IncomingMessage, info: {moduleId: string}) => boolean | Promise<boolean>) | null;
 	/** Called for every request that fails the check, with the module paths or Rspack chunk URL path it asked for. `enforced` is false when
 	 * the request was passed on anyway (`enforce: false`). Default: one console.warn line. */
@@ -14,7 +16,8 @@ export interface DynamicImportAuthServerOptions {
 	/** false = report-only: requests that fail the check are reported (onDenied) but still served. For the first
 	 * deploy, see README. Default true. */
 	enforce?: boolean;
-	/** Also require authentication for Rspack chunks in production. Default false. */
+	/** Apply the same check to production Rspack chunks. A custom authorize callback requires the companion
+	 * Rspack build plugin to identify the modules in each chunk. Defaults to false. */
 	rspack?: boolean;
 }
 

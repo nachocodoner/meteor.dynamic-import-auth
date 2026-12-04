@@ -5,17 +5,21 @@ goes through. Out of the box that endpoint is public: anyone can POST a module t
 of any lazily loaded module (route components, client-side PDF generators, method stubs, test fixtures) without
 logging in. Meteor's own `dynamic-versions.js` in the main bundle even lists the paths.
 
-By default, every lazy import requires login. To make selected modules public or restrict them to a role, configure one server callback.
+By default, a signed-in user can fetch any module from that endpoint. Set `authorize` on the server if some
+modules should load before login or only users with a particular role should receive them. In a Rspack app,
+set `rspack: true` to apply the same check to production chunks.
 
 ## Requirements
 
-- This local 2.0 implementation requires the companion Meteor `dynamic-import@0.8.3` change providing `onBeforeFetch`. The production fixture uses Meteor 3.6.1 with that package linked locally.
+- This 2.0 branch requires the companion change to Meteor's `dynamic-import` package (locally versioned
+  `0.8.3`). It provides `onBeforeFetch`, which lets the server check the requested modules before reading them.
+  The testing instructions below use a local checkout containing that change.
 - Meteor accounts requirements: `accounts-base` 3.3.0 (the HttpOnly login cookie flow) and `accounts-express` 1.0.0
   (`createAuthMiddleware`) both first shipped in 3.5.0. Prefer 3.5.2 or later: its `accounts-base` 3.3.1 only
   exposes the `/_accounts/cookie/*` endpoints when `useHttpOnlyCookies` is on and rejects oversized bodies, and
   3.5.1 fixed a race in the cookie login completion.
 - Browser and desktop-webview clients on the same origin as the server. Cordova is not supported: the webview is
-  cross-origin, so the browser does not send the cookie and every import would be rejected.
+  cross-origin, so the browser does not send the cookie needed for login-gated imports.
 
 ## Setup
 
@@ -50,21 +54,36 @@ By default, every lazy import requires login. To make selected modules public or
 
 ## Choosing which modules may load
 
-With the default settings, a signed-in user can fetch any lazy module. Set `authorize` when you need a different rule.
+Suppose your help page should load before login, your staff screens are only for staff, and the rest of the
+app is for any signed-in user. The server entry point for that app can use the existing `authorize` callback.
 
 ```js
+import { DynamicImportAuth } from 'meteor/wildhart:dynamic-import-auth';
+
 DynamicImportAuth.configure({
-	async authorize(userId, req, {moduleId}) {
+	authorize(userId, req, {moduleId}) {
 		if (moduleId.startsWith('/imports/help/')) return true;
-		if (moduleId.startsWith('/imports/staff/')) return !!userId && await isStaff(userId);
-		return !!userId;
+		if (!userId) return false;
+		if (moduleId.startsWith('/imports/staff/')) return isStaff(userId);
+		return true;
 	},
 });
 ```
 
-Here `isStaff` is the app's role check. `moduleId` is a slash-prefixed source module path. Use a plain `import()` for public screens. Every module in a Meteor batch or an emitted Rspack file must pass. If Rspack combines help and staff into a single file, an anonymous user cannot download that file. Keep protected screen code out of the eager app shell.
+`moduleId` is the source module path, e.g. `/imports/help/Page.vue` for the component your router shows at
+`/help`. `userId` is `null` before login. Return `true` to allow the module. The callback can also return a
+promise, so `isStaff` above can be your app's existing async role check. Load the public page with a plain
+`import()`. Use `deferUntilLoggedIn` for screens that need a session.
 
-**Migrating from 1.x.** A custom `authorize` now receives `null` for a signed-out user. Return exactly `true` to allow a module. An old callback returning `true` unconditionally would make every mapped module public. To preserve a login plus role check, use `authorize: userId => !!userId && isStaff(userId)`. Omitting the callback preserves the default login requirement.
+Meteor can ask for several modules in one fetch. Rspack can compile several modules into one file. With
+enforcement on, the server sends the response only if the user may receive every module it contains. If Rspack puts
+the help page and a staff screen in the same chunk, a signed-out visit to help gets a `401`. Keep them in
+separate chunks if help must load before login, and allow any shared dependencies that help loads lazily.
+
+**Upgrading from 1.x.** Previously the package checked the login token before calling `authorize`. In 2.0
+the callback decides whether a signed-out user may fetch a module too. If you omitted `authorize`, login
+is still required. If you supplied `authorize: () => true`, remove it to keep that behavior. If you supplied
+a role check, guard it with `authorize: userId => !!userId && isStaff(userId)`.
 
 ## Rspack
 
@@ -85,9 +104,13 @@ Meteor on the app's origin so the login cookie is sent. If the app runs under a 
 `output.publicPath` and your Meteor version's HttpOnly cookie endpoints under that prefix. In Meteor 3.6.1,
 the client calls the cookie endpoints at the origin root.
 
-With the default login policy, load the sign-in page and its dependencies eagerly. Rspack can still emit eager CSS under `/build-chunks/`.
-If the public app shell needs it, point `output.cssFilename` to a public directory outside the gated one. Keep
-the default `output.cssChunkFilename` for lazy styles. For a custom policy, install the companion plugin as a build dependency (locally, `meteor npm install -D /path/to/meteor.dynamic-import-auth/rspack-plugin`) and register its Rspack plugin in `rspack.config.js`. The plugin records which source modules each production file contains. The default login-only check needs no plugin.
+`rspack: true` is enough for the default login check. If you supply `authorize`, also register the companion
+build plugin in the client Rspack config. The browser requests a hashed filename, so the plugin records the
+source modules in each chunk when it builds the app. A chunk with missing module information fails the check.
+
+For this branch, install the plugin from the package checkout with
+`meteor npm install -D /path/to/meteor.dynamic-import-auth/rspack-plugin`. The example also puts the eager
+sign-in stylesheet in a public directory. Lazy styles keep their default location under `/build-chunks/`.
 
 ```js
 import { defineConfig } from '@meteorjs/rspack';
@@ -99,8 +122,8 @@ export default defineConfig((Meteor) => Meteor.isClient ? {
 } : {});
 ```
 
-An unmapped chunk is denied when a custom policy is active. Use `deferUntilLoggedIn` on login-gated screens. Pass `{name: 'StaffPage'}` if you want to see the
-original component name in the logs. Rspack reports failed script and stylesheet loads as `ChunkLoadError`.
+Rspack reports a failed script or stylesheet load as `ChunkLoadError`. Pass `{name: 'StaffPage'}` to
+`deferUntilLoggedIn` if you want the original component name in the client logs.
 
 Protected responses sent by Meteor use `Cache-Control: private, no-store` (a rejection uses `no-store`). Purge
 any shared cache entries from an earlier deployment and exclude the chunk directory from static CDN or service
@@ -177,7 +200,7 @@ import to fix.
 When the package first goes live, every open tab is still running the previous build:
 
 - **It has no login cookie.** A page keeps the `Meteor.settings.public` it was loaded with, so in those tabs
-  `useHttpOnlyCookies` is still off and accounts-base never sets the cookie. Every `import()` of a module the tab
+  `useHttpOnlyCookies` is still off and accounts-base never sets the cookie. A login-gated module the tab
   has not fetched yet gets a `401`. Modules it already has (in memory or in dynamic-import's IndexedDB cache) do not
   touch the server and keep working.
 - **It has no `deferUntilLoggedIn`.** A rejected import is not retried: a lazy route fails to navigate, and a
@@ -214,8 +237,8 @@ To avoid all of this, roll out in two deploys:
 import { DynamicImportAuth } from 'meteor/wildhart:dynamic-import-auth';
 
 DynamicImportAuth.configure({
-	// Optional policy. This example allows help before login.
-	authorize: (userId, req, {moduleId}) => moduleId.startsWith('/imports/help/') || !!userId,
+	// Require login. Supply a function to decide per module (see the help/staff example above).
+	authorize: null,
 	// called for every request that fails the check, with its module paths or chunk URL path. `enforced` is false in
 	// report-only mode. Default: one console.warn line with method, url, address, referer and the paths.
 	onDenied: (req, imports, {enforced}) => {},
