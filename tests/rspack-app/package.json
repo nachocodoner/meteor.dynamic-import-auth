@@ -10,6 +10,7 @@
 		"meteor-node-stubs": "^1.2.30"
 	},
 	"devDependencies": {
+		"meteor-dynamic-import-auth": "file:../../rspack-plugin",
 		"@meteorjs/rspack": "3.0.0",
 		"@rspack/cli": "2.2.7",
 		"@rspack/core": "2.2.7",

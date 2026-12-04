@@ -2,7 +2,7 @@ import { Meteor } from 'meteor/meteor';
 import { Accounts } from 'meteor/accounts-base';
 import { Random } from 'meteor/random';
 import { Tinytest } from 'meteor/tinytest';
-import { DynamicImportAuth, fetchPath, flattenImports } from 'meteor/wildhart:dynamic-import-auth';
+import { DynamicImportAuth, fetchPath } from 'meteor/wildhart:dynamic-import-auth';
 
 Accounts.config({useHttpOnlyCookies: true});
 
@@ -87,13 +87,6 @@ Meteor.methods({
 	},
 });
 
-Tinytest.add('dynamic-import-auth - flattenImports', (test) => {
-	test.equal(flattenImports({imports: {ui: {'A.vue': 1, 'B.vue': 1}}, client: {'c.js': 1}}),
-		['imports/ui/A.vue', 'imports/ui/B.vue', 'client/c.js']);
-	test.equal(flattenImports({}), []);
-	test.equal(flattenImports({'node_modules': {'@scope': {pkg: {'index.js': 1}}}}), ['node_modules/@scope/pkg/index.js']);
-});
-
 Tinytest.addAsync('dynamic-import-auth - no credentials -> 401', async (test) => {
 	const {calls, infos, onDenied} = captureDenied();
 	await withConfig({onDenied}, async () => {
@@ -145,38 +138,43 @@ Tinytest.addAsync('dynamic-import-auth - non-POST is left to dynamic-import', as
 	test.equal(options.headers.get('allow'), 'OPTIONS, POST');
 });
 
-Tinytest.addAsync('dynamic-import-auth - authorize', async (test) => {
+Tinytest.addAsync('dynamic-import-auth - authorize sees anonymous and authenticated module IDs', async (test) => {
 	const {calls, onDenied} = captureDenied();
+	const seen = [];
 	await withUser(async ({userId, token}) => {
-		const seen = [];
-		await withConfig({onDenied, authorize: async (id) => { seen.push(id); return false; }}, async () => {
-			await denied(test, await post({}, {headers: cookie(token)}));
+		await withConfig({onDenied, authorize: async (id, req, {moduleId}) => {
+			seen.push([id, moduleId]);
+			return moduleId.startsWith('/imports/help/') || id === userId;
+		}}, async () => {
+			const help = {imports: {help: {'page.js': 1}}};
+			const mixed = {imports: {help: {'page.js': 1}, staff: {'page.js': 1}}};
+			await silenceConsole('error', async () => {
+				await passed(test, await post(help));
+				await denied(test, await post(mixed));
+				await passed(test, await post(mixed, {headers: cookie(token)}));
+			});
 		});
-		test.equal(seen, [userId]);
-		await withConfig({onDenied, authorize: (id) => id === userId}, async () => {
-			await passed(test, await post({}, {headers: cookie(token)}));
-		});
+		test.equal(seen, [[null, '/imports/help/page.js'], [null, '/imports/help/page.js'],
+			[null, '/imports/staff/page.js'], [userId, '/imports/help/page.js'], [userId, '/imports/staff/page.js']]);
 	});
-	test.equal(calls.length, 1);
-});
-
-Tinytest.addAsync('dynamic-import-auth - authorize is not called without a user', async (test) => {
-	const {onDenied} = captureDenied();
-	let called = false;
-	await withConfig({onDenied, authorize: () => { called = true; return true; }}, async () => {
-		await denied(test, await post({}));
-	});
-	test.isFalse(called);
+	test.equal(calls, [['imports/help/page.js', 'imports/staff/page.js']]);
 });
 
 Tinytest.addAsync('dynamic-import-auth - authorize throwing -> 401', async (test) => {
 	const {onDenied} = captureDenied();
+	const errors = await silenceConsole('error', () => withConfig({onDenied, authorize: async () => { throw new Error('boom'); }}, async () => {
+		await denied(test, await post({imports: {'page.js': 1}}));
+	}));
+	test.equal(errors.length, 1);
+	test.matches(String(errors[0][0]), /authorize threw/);
+});
+
+Tinytest.addAsync('dynamic-import-auth - a policy must return true to permit a module', async (test) => {
+	const {onDenied} = captureDenied();
 	await withUser(async ({token}) => {
-		const errors = await silenceConsole('error', () => withConfig({onDenied, authorize: () => { throw new Error('boom'); }}, async () => {
-			await denied(test, await post({}, {headers: cookie(token)}));
-		}));
-		test.equal(errors.length, 1);
-		test.matches(String(errors[0][0]), /authorize threw/);
+		await withConfig({onDenied, authorize: () => undefined}, async () => {
+			await denied(test, await post({imports: {'page.js': 1}}, {headers: cookie(token)}));
+		});
 	});
 });
 
@@ -188,12 +186,12 @@ Tinytest.addAsync('dynamic-import-auth - onDenied throwing still sends 401', asy
 	test.matches(String(errors[0][0]), /onDenied threw/);
 });
 
-Tinytest.addAsync('dynamic-import-auth - unparseable body is reported', async (test) => {
+Tinytest.addAsync('dynamic-import-auth - invalid input is rejected before authorization', async (test) => {
 	const {calls, onDenied} = captureDenied();
 	await withConfig({onDenied}, async () => {
-		await denied(test, await post('not json'));
+		test.equal((await post('not json')).status, 400);
 	});
-	test.equal(calls, [['(unparseable body, 8 bytes)']]);
+	test.equal(calls, []);
 });
 
 Tinytest.addAsync('dynamic-import-auth - default onDenied logs one line', async (test) => {
@@ -218,17 +216,17 @@ Tinytest.addAsync('dynamic-import-auth - default onDenied truncates long lists',
 	test.matches(warnings[0][0], /imports\/m19\.js, \.\.\. 5 more$/);
 });
 
-// The test server fetches itself over loopback, so only the "let through" half of the loopback check is testable here
+// Only a key verified by dynamic-import identifies the server program.
 Tinytest.addAsync('dynamic-import-auth - allowServerImports', async (test) => {
 	const {calls, onDenied} = captureDenied();
 	await withConfig({onDenied}, async () => {
 		await denied(test, await post({}, {query: '?key=anything'}));
 	});
 	await withConfig({onDenied, allowServerImports: true}, async () => {
-		await passed(test, await post({}, {query: '?key=anything'}));
+		await denied(test, await post({}, {query: '?key=anything'}));
 		await denied(test, await post({})); // no key: still checked
 	});
-	test.equal(calls.length, 2);
+	test.equal(calls.length, 3);
 });
 
 // Report-only mode. configure({enforce: false}) warns once when it switches the check off; silenced here.

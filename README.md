@@ -5,11 +5,12 @@ goes through. Out of the box that endpoint is public: anyone can POST a module t
 of any lazily loaded module (route components, client-side PDF generators, method stubs, test fixtures) without
 logging in. Meteor's own `dynamic-versions.js` in the main bundle even lists the paths.
 
-This package puts a check in front of it. Logged-in users are unaffected; everyone else gets `401`.
+By default, every lazy import requires login. To make selected modules public or restrict them to a role, configure one server callback.
 
 ## Requirements
 
-- Meteor 3.5.0 or later: `accounts-base` 3.3.0 (the HttpOnly login cookie flow) and `accounts-express` 1.0.0
+- This local 2.0 implementation requires the companion Meteor `dynamic-import@0.8.3` change providing `onBeforeFetch`. The production fixture uses Meteor 3.6.1 with that package linked locally.
+- Meteor accounts requirements: `accounts-base` 3.3.0 (the HttpOnly login cookie flow) and `accounts-express` 1.0.0
   (`createAuthMiddleware`) both first shipped in 3.5.0. Prefer 3.5.2 or later: its `accounts-base` 3.3.1 only
   exposes the `/_accounts/cookie/*` endpoints when `useHttpOnlyCookies` is on and rejects oversized bodies, and
   3.5.1 fixed a race in the cookie login completion.
@@ -42,10 +43,28 @@ This package puts a check in front of it. Logged-in users are unaffected; everyo
 
 - `useHttpOnlyCookies` makes accounts-base keep a `meteor_login_token` HttpOnly cookie (`Path=/; SameSite=Lax;
   Secure` on https) in sync with the login state. The browser sends it with dynamic-import's same-origin fetch.
-  Without it nothing has a cookie and every import is rejected (the package warns on startup).
+  The default login check requires this cookie for browser requests.
 - `useLocationOrigin` makes the client fetch from the page's own origin instead of `ROOT_URL`. If your app can be
   reached on a host that differs from `ROOT_URL` (a bare domain vs `www`, a dev tunnel), the fetch would be
   cross-origin and the cookie would not be sent. The package warns on startup when it detects the mismatch.
+
+## Choosing which modules may load
+
+With the default settings, a signed-in user can fetch any lazy module. Set `authorize` when you need a different rule.
+
+```js
+DynamicImportAuth.configure({
+	async authorize(userId, req, {moduleId}) {
+		if (moduleId.startsWith('/imports/help/')) return true;
+		if (moduleId.startsWith('/imports/staff/')) return !!userId && await isStaff(userId);
+		return !!userId;
+	},
+});
+```
+
+Here `isStaff` is the app's role check. `moduleId` is a slash-prefixed source module path. Use a plain `import()` for public screens. Every module in a Meteor batch or an emitted Rspack file must pass. If Rspack combines help and staff into a single file, an anonymous user cannot download that file. Keep protected screen code out of the eager app shell.
+
+**Migrating from 1.x.** A custom `authorize` now receives `null` for a signed-out user. Return exactly `true` to allow a module. An old callback returning `true` unconditionally would make every mapped module public. To preserve a login plus role check, use `authorize: userId => !!userId && isStaff(userId)`. Omitting the callback preserves the default login requirement.
 
 ## Rspack
 
@@ -66,19 +85,21 @@ Meteor on the app's origin so the login cookie is sent. If the app runs under a 
 `output.publicPath` and your Meteor version's HttpOnly cookie endpoints under that prefix. In Meteor 3.6.1,
 the client calls the cookie endpoints at the origin root.
 
-Load the sign-in page and its dependencies eagerly. Rspack can still emit eager CSS under `/build-chunks/`.
+With the default login policy, load the sign-in page and its dependencies eagerly. Rspack can still emit eager CSS under `/build-chunks/`.
 If the public app shell needs it, point `output.cssFilename` to a public directory outside the gated one. Keep
-the default `output.cssChunkFilename` for lazy styles. For example, in `rspack.config.js`:
+the default `output.cssChunkFilename` for lazy styles. For a custom policy, install the companion plugin as a build dependency (locally, `meteor npm install -D /path/to/meteor.dynamic-import-auth/rspack-plugin`) and register its Rspack plugin in `rspack.config.js`. The plugin records which source modules each production file contains. The default login-only check needs no plugin.
 
 ```js
 import { defineConfig } from '@meteorjs/rspack';
+import DynamicImportAuthPlugin from 'meteor-dynamic-import-auth/rspack';
 
 export default defineConfig((Meteor) => Meteor.isClient ? {
+	plugins: [new DynamicImportAuthPlugin()],
 	output: {cssFilename: 'app-shell/[name].[contenthash].css'},
 } : {});
 ```
 
-Use the same `deferUntilLoggedIn` wrapper for lazy screens. Pass `{name: 'StaffPage'}` if you want to see the
+An unmapped chunk is denied when a custom policy is active. Use `deferUntilLoggedIn` on login-gated screens. Pass `{name: 'StaffPage'}` if you want to see the
 original component name in the logs. Rspack reports failed script and stylesheet loads as `ChunkLoadError`.
 
 Protected responses sent by Meteor use `Cache-Control: private, no-store` (a rejection uses `no-store`). Purge
@@ -86,9 +107,9 @@ any shared cache entries from an earlier deployment and exclude the chunk direct
 worker caching. `enforce: false` is available for rollout and still sends `private, no-store`. The Rspack dev
 server and HMR endpoints are outside this gate. Use a production build to verify your settings.
 
-## What the client must do: never fetch while logged out
+## Loading screens before login
 
-Nothing pre-login may need a gated chunk. Two rules:
+With the default login policy, apply these rules:
 
 1. **Pages that logged-out users open** (sign-in, password reset, enrolment, a public landing page) must be in the
    main bundle. A module that is imported *statically* anywhere in eager code is never a dynamic chunk, so keep the
@@ -193,13 +214,12 @@ To avoid all of this, roll out in two deploys:
 import { DynamicImportAuth } from 'meteor/wildhart:dynamic-import-auth';
 
 DynamicImportAuth.configure({
-	// extra check for logged-in users, e.g. roles. Default: every logged-in user may fetch.
-	authorize: async (userId, req) => true,
+	// Optional policy. This example allows help before login.
+	authorize: (userId, req, {moduleId}) => moduleId.startsWith('/imports/help/') || !!userId,
 	// called for every request that fails the check, with its module paths or chunk URL path. `enforced` is false in
 	// report-only mode. Default: one console.warn line with method, url, address, referer and the paths.
 	onDenied: (req, imports, {enforced}) => {},
-	// let `?key=...` requests from a loopback address through (the server's own dynamic import()). Default false:
-	// app code cannot verify the key, and in dev behind a tunnel every request is loopback.
+	// Allow a loopback server import when Meteor verifies its private key.
 	allowServerImports: false,
 	// false = report-only: failing requests are reported but still served. For the first deploy, see above.
 	enforce: true,
@@ -208,11 +228,8 @@ DynamicImportAuth.configure({
 });
 ```
 
-The check does not read the request body to decide, so `authorize` cannot see which modules were requested; it
-gates the whole endpoint per user. A rejected request's body is read afterwards (dynamic-import never sees that
-request) so the log line and `onDenied` can list the module paths. In report-only mode the body is recorded as
-dynamic-import reads it, and `onDenied` runs once that read is complete. Rejections are `401` with the JSON string
-`"login required"` (a string so that a service worker which stores the keys of every fetch response stores nothing).
+Meteor validates the request tree before calling the policy. Invalid requests keep Meteor's normal validation response.
+An enforced denial returns `401` with the JSON string `"login required"`. In report-only mode the server reports the denial and serves the request.
 
 ## What this does not protect
 
@@ -223,7 +240,7 @@ in server-only modules, with authorization on methods and publications.
 ## Testing
 
 ```
-meteor test-packages ./ --settings tests/settings.json
+meteor test-packages ./ /path/to/meteor/packages/dynamic-import --settings tests/settings.json
 ```
 
 then open `http://localhost:3000`. The server tests make real HTTP requests to the fetch endpoint (no token, cookie,
@@ -237,6 +254,8 @@ checkout with the local package linked into the app:
 cd tests/rspack-app
 mkdir -p packages
 ln -s ../../.. packages/dynamic-import-auth
+# Use the core checkout containing onBeforeFetch.
+ln -s /path/to/meteor/packages/dynamic-import packages/dynamic-import
 meteor npm ci
 npx playwright install chromium
 meteor --production --settings ../settings.json
@@ -244,14 +263,17 @@ meteor --production --settings ../settings.json
 
 From a second terminal in `tests/rspack-app`, run `meteor npm test`. Set `TEST_URL` if the app runs at a different
 URL. The fixture creates two test accounts so the browser can exercise login and authorization with a real cookie.
-To check rollout behavior, set `FIXTURE_MODE=report-only` or `FIXTURE_MODE=default` in both terminals before running
-the server and test commands.
+Set `FIXTURE_MODE=report-only`, `FIXTURE_MODE=default` (Rspack protection disabled), or `FIXTURE_MODE=login-only` (Rspack enabled with no custom callback) in both terminals to test those policies.
 
-## How it works
+To test the native Meteor bundler, use a second copy of the fixture, run `meteor remove rspack` there and set `TEST_BUNDLER=meteor` for the browser test. The two apps use the same policy and lazy modules. Keep the fixture in the same relative location in a second checkout so the local npm dependency and Meteor package links resolve.
 
-`dynamic-import` mounts its handler on `WebAppInternals.meteorInternalHandlers`, which runs before
-`WebApp.handlers`. `WebApp.rawConnectHandlers` is a separate Express app mounted ahead of everything, so this
-package mounts its check there (module-level, no startup ordering involved) and passes `OPTIONS` and anything
-that is not `POST` straight through. The check itself is `createAuthMiddleware({required: false})` from
-`accounts-express`, which parses the Cookie header itself (cookieParser has not run yet at that point), looks up
-the hashed token and its expiry, and sets `req.userId`.
+For each app, test both the CLI server and the standalone build. Start the CLI server with `meteor run --production --settings ../settings.json`. To test the standalone build, stop the CLI server and run:
+
+```sh
+meteor build --directory /tmp/import-auth-build
+(cd /tmp/import-auth-build/bundle/programs/server && npm install --omit=dev)
+METEOR_SETTINGS="$(cat ../settings.json)" NODE_ENV=production ROOT_URL=http://localhost:3000 \
+  PORT=3000 MONGO_URL=mongodb://127.0.0.1:27017/import_auth_test node /tmp/import-auth-build/bundle/main.js
+```
+
+Use the Node version required by the bundle, a running MongoDB and a fresh browser session. In the fixture directory run `meteor npm test` against each server.

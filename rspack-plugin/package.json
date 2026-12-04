@@ -1,0 +1,8 @@
+{
+	"name": "meteor-dynamic-import-auth",
+	"version": "2.0.0",
+	"description": "Build-time module metadata for wildhart:dynamic-import-auth",
+	"exports": {"./rspack": "./rspack.cjs"},
+	"files": ["rspack.cjs"],
+	"license": "MIT"
+}

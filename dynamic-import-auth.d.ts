@@ -4,12 +4,12 @@
 import type { IncomingMessage } from 'http';
 
 export interface DynamicImportAuthServerOptions {
-	/** Extra check for logged-in users (e.g. roles). Default: every logged-in user may fetch. */
-	authorize?: ((userId: string, req: IncomingMessage) => boolean | Promise<boolean>) | null;
+	/** Called per module, including for anonymous users. All modules in a response must be allowed. Default: require login. */
+	authorize?: ((userId: string | null, req: IncomingMessage, info: {moduleId: string}) => boolean | Promise<boolean>) | null;
 	/** Called for every request that fails the check, with the module paths or Rspack chunk URL path it asked for. `enforced` is false when
 	 * the request was passed on anyway (`enforce: false`). Default: one console.warn line. */
 	onDenied?: ((req: IncomingMessage, imports: string[], info: {enforced: boolean}) => void) | null;
-	/** Let requests carrying a `key` query param from a loopback address through (server-side import()). Default false. */
+	/** Let verified server imports from a loopback address through (server-side import()). Default false. */
 	allowServerImports?: boolean;
 	/** false = report-only: requests that fail the check are reported (onDenied) but still served. For the first
 	 * deploy, see README. Default true. */

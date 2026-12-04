@@ -9,7 +9,10 @@ const mode = process.env.FIXTURE_MODE;
 DynamicImportAuth.configure({
 	...(mode === 'default' ? {} : {rspack: true}),
 	enforce: mode !== 'report-only',
-	authorize: async (userId) => (await Meteor.users.findOneAsync(userId))?.username === 'staff',
+	authorize: mode === 'login-only' ? null : async (userId, req, {moduleId}) => {
+		if (moduleId.startsWith('/imports/help/')) return true;
+		return !!userId && (await Meteor.users.findOneAsync(userId))?.username === 'staff';
+	},
 });
 
 Meteor.startup(async () => {

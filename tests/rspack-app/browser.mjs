@@ -5,12 +5,13 @@ import { chromium } from 'playwright';
 const baseURL = process.env.TEST_URL || 'http://localhost:3000';
 const chunksPath = process.env.TEST_CHUNKS_PATH || '/build-chunks/';
 const mode = process.env.FIXTURE_MODE || 'enforced';
+const native = process.env.TEST_BUNDLER === 'meteor';
 const isChunk = (url, extension) => {
 	const {pathname} = new URL(url);
 	return pathname.includes(chunksPath) && pathname.endsWith(extension);
 };
 
-test('Rspack chunks are served only after login and authorization', {timeout: 30000, skip: mode !== 'enforced'}, async (t) => {
+test('Rspack serves public help and restricts staff and mixed chunks', {timeout: 30000, skip: native || mode !== 'enforced'}, async (t) => {
 	const browser = await chromium.launch();
 	t.after(() => browser.close());
 	const context = await browser.newContext({baseURL});
@@ -19,6 +20,9 @@ test('Rspack chunks are served only after login and authorization', {timeout: 30
 	await page.waitForFunction(() => window.fixture);
 	assert.match(await page.locator('body').innerText(), /^Public app shell$/);
 	assert.equal(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--public-shell-loaded').trim()), 'yes');
+
+	assert.equal(await page.evaluate(async () => (await window.fixture.help()).message), 'Public help');
+	assert.equal(await page.evaluate(() => window.fixture.mixedHelp().catch(error => error.name)), 'ChunkLoadError');
 
 	const [script, style, error] = await Promise.all([
 		page.waitForResponse((response) => isChunk(response.url(), '.js')),
@@ -30,7 +34,7 @@ test('Rspack chunks are served only after login and authorization', {timeout: 30
 	assert.equal(style.status(), 401);
 	assert.equal(script.headers()['cache-control'], 'no-store');
 
-	const urls = [script.url(), style.url(), `${script.url()}.map`];
+	const urls = [script.url(), style.url(), `${script.url()}.map`, `${style.url()}.map`];
 	for (const url of urls) {
 		assert.equal((await context.request.head(url)).status(), 401);
 	}
@@ -51,6 +55,10 @@ test('Rspack chunks are served only after login and authorization', {timeout: 30
 	await page.evaluate(() => window.fixture.login('staff'));
 	assert.equal((await page.evaluate(() => window.deferred)).message, 'Private chunk reached the browser');
 	assert.equal(await page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--lazy-chunk-loaded').trim()), 'yes');
+	assert.equal(await page.evaluate(async () => (await window.fixture.mixedHelp()).message), 'Mixed help');
+	assert.equal(await page.evaluate(async () => (await window.fixture.mixedStaff()).message), 'Mixed staff');
+	assert.equal((await context.request.get(new URL(chunksPath + 'missing.js', baseURL).href)).status(), 401);
+	assert.equal((await context.request.get(script.url() + '.modules.json')).status(), 404);
 	assert.ok((await context.cookies()).some(({name, httpOnly}) => name === 'meteor_login_token' && httpOnly));
 
 	for (const url of urls) {
@@ -70,7 +78,7 @@ test('Rspack chunks are served only after login and authorization', {timeout: 30
 	assert.equal((await context.request.get(urls[0])).status(), 401);
 });
 
-test('Opt-in and report-only modes serve Rspack chunks before login', {timeout: 30000, skip: mode === 'enforced'}, async (t) => {
+test('Opt-in and report-only modes serve Rspack chunks before login', {timeout: 30000, skip: native || !['report-only', 'default'].includes(mode)}, async (t) => {
 	const browser = await chromium.launch();
 	t.after(() => browser.close());
 	const page = await browser.newPage();
@@ -87,4 +95,46 @@ test('Opt-in and report-only modes serve Rspack chunks before login', {timeout: 
 	} else {
 		assert.match(script.headers()['cache-control'], /public/);
 	}
+});
+
+test('Meteor serves public lazy imports and authorizes every module in a batch', {timeout: 30000, skip: !native}, async (t) => {
+	const browser = await chromium.launch();
+	t.after(() => browser.close());
+	const context = await browser.newContext({baseURL});
+	const page = await context.newPage();
+	await page.goto(baseURL);
+	await page.waitForFunction(() => window.fixture);
+	const post = data => context.request.post('/__meteor__/dynamic-import/fetch', {data});
+	const staff = {'lazy.js': 1};
+	const mixed = {imports: {help: {'page.js': 1}}, ...staff};
+	assert.equal(await page.evaluate(async () => (await window.fixture.help()).message), 'Public help');
+	const denied = await post(mixed);
+	assert.equal(denied.status(), 401);
+	assert.equal(denied.headers()['cache-control'], 'no-store');
+	assert.equal(await denied.json(), 'login required');
+	await page.evaluate(() => window.fixture.login('guest'));
+	assert.equal((await post(staff)).status(), 401);
+	await page.evaluate(() => window.fixture.logout());
+	await page.evaluate(() => window.fixture.login('staff'));
+	assert.equal(await page.evaluate(async () => (await window.fixture.load()).message), 'Private chunk reached the browser');
+	const allowed = await post(mixed);
+	assert.equal(allowed.status(), 200);
+	assert.equal(allowed.headers()['cache-control'], 'private, no-store');
+	const modules = await allowed.json();
+	assert.match(modules['lazy.js'], /Private chunk reached the browser/);
+	assert.match(modules.imports.help['page.js'], /Public help/);
+	await page.evaluate(() => window.fixture.logout());
+	assert.equal((await post(staff)).status(), 401);
+});
+
+test('The default policy requires login for every Rspack chunk', {timeout: 30000, skip: native || mode !== 'login-only'}, async (t) => {
+	const browser = await chromium.launch();
+	t.after(() => browser.close());
+	const page = await browser.newPage();
+	await page.goto(baseURL);
+	await page.waitForFunction(() => window.fixture);
+	assert.equal(await page.evaluate(() => window.fixture.help().catch(error => error.name)), 'ChunkLoadError');
+	await page.evaluate(() => window.fixture.login('guest'));
+	assert.equal(await page.evaluate(async () => (await window.fixture.help()).message), 'Public help');
+	assert.equal(await page.evaluate(async () => (await window.fixture.load()).message), 'Private chunk reached the browser');
 });

@@ -1,16 +1,15 @@
 Package.describe({
 	name: 'wildhart:dynamic-import-auth',
-	version: '1.0.0',
+	version: '2.0.0',
 	summary: 'Require a logged-in user to fetch import()-loaded modules (dynamic-import)',
 	git: 'https://github.com/wildhart/meteor.dynamic-import-auth',
 	documentation: 'README.md',
 });
 
 Package.onUse((api) => {
-	// Meteor 3.5.0 is the floor: accounts-base 3.3.0 (HttpOnly login cookie) and accounts-express 1.0.0
-	// (createAuthMiddleware) first shipped there. The explicit constraints make an older app fail to resolve loudly.
+	// Accounts supplies the HttpOnly cookie. dynamic-import supplies the validated, pre-read callback.
 	api.versionsFrom('3.5');
-	api.use(['ecmascript', 'webapp', 'accounts-base@3.3.0', 'accounts-express@1.0.0'], 'server');
+	api.use(['ecmascript', 'webapp', 'accounts-base@3.3.0', 'accounts-express@1.0.0', 'dynamic-import@0.8.3'], 'server');
 	api.use(['ecmascript', 'accounts-base@3.3.0', 'tracker'], 'client');
 	api.mainModule('server.js', 'server');
 	api.mainModule('client.js', 'client');
