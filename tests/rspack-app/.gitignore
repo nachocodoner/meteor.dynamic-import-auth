@@ -1,0 +1,15 @@
+.meteor/local
+.meteor/.id
+node_modules/
+packages/
+_build/
+public/build-assets/
+public/build-chunks/
+public/app-shell/
+private/build-assets/
+
+# Meteor Modern-Tools build context directories
+_build
+*/build-assets*
+*/build-chunks*
+.rsdoctor

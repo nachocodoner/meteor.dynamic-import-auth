@@ -6,7 +6,7 @@ import type { IncomingMessage } from 'http';
 export interface DynamicImportAuthServerOptions {
 	/** Extra check for logged-in users (e.g. roles). Default: every logged-in user may fetch. */
 	authorize?: ((userId: string, req: IncomingMessage) => boolean | Promise<boolean>) | null;
-	/** Called for every request that fails the check, with the module paths it asked for. `enforced` is false when
+	/** Called for every request that fails the check, with the module paths or Rspack chunk URL path it asked for. `enforced` is false when
 	 * the request was passed on anyway (`enforce: false`). Default: one console.warn line. */
 	onDenied?: ((req: IncomingMessage, imports: string[], info: {enforced: boolean}) => void) | null;
 	/** Let requests carrying a `key` query param from a loopback address through (server-side import()). Default false. */
@@ -14,6 +14,8 @@ export interface DynamicImportAuthServerOptions {
 	/** false = report-only: requests that fail the check are reported (onDenied) but still served. For the first
 	 * deploy, see README. Default true. */
 	enforce?: boolean;
+	/** Also require authentication for Rspack chunks in production. Default false. */
+	rspack?: boolean;
 }
 
 /** SERVER: `/__meteor__/dynamic-import/fetch` */
@@ -40,7 +42,7 @@ export interface DeferUntilLoggedInOptions {
 	retryDelayMs?: number;
 	/** Cap on the doubling delay. Default 10000. */
 	maxRetryDelayMs?: number;
-	/** Shown in the console lines a rejected import produces. Default: the file name in the loader's import() call. */
+	/** Shown when an import fails. Defaults to the file name when the loader contains a literal import path. */
 	name?: string;
 }
 

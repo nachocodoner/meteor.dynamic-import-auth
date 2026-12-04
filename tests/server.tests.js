@@ -4,6 +4,8 @@ import { Random } from 'meteor/random';
 import { Tinytest } from 'meteor/tinytest';
 import { DynamicImportAuth, fetchPath, flattenImports } from 'meteor/wildhart:dynamic-import-auth';
 
+Accounts.config({useHttpOnlyCookies: true});
+
 const defaults = {authorize: null, onDenied: null, allowServerImports: false, enforce: true};
 
 // configure() merges into module-level state, so every test resets it afterwards
@@ -254,8 +256,12 @@ Tinytest.addAsync('dynamic-import-auth - enforce: false serves and reports', asy
 Tinytest.addAsync('dynamic-import-auth - enforce: false leaves a multi-chunk body intact', async (test) => {
 	const {calls, onDenied} = captureDenied();
 	const tree = {imports: {}};
-	for (let i = 0; i < 5000; i++) {
-		tree.imports[`some/fairly/long/module/path/number-${i}.js`] = 1;
+	// Keep each object under Meteor's request limit while still sending a large body.
+	for (let group = 0; group < 10; group++) {
+		const modules = tree.imports[`group-${group}`] = {};
+		for (let i = 0; i < 500; i++) {
+			modules[`some-fairly-long-module-path-number-${i}.js`] = 1;
+		}
 	}
 	await silenceConsole('error', () => withReportOnly({onDenied}, async () => {
 		// a 400 here would mean dynamic-import got a truncated body

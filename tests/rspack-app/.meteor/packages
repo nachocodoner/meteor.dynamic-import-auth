@@ -1,0 +1,8 @@
+meteor-base
+mongo
+ecmascript
+accounts-password
+static-html
+standard-minifier-js
+rspack
+wildhart:dynamic-import-auth

@@ -1,0 +1,28 @@
+{
+	"name": "dynamic-import-auth-rspack-test",
+	"private": true,
+	"scripts": {
+		"test": "node --test browser.mjs"
+	},
+	"dependencies": {
+		"@babel/runtime": "^7.28.4",
+		"@swc/helpers": "^0.5.23",
+		"meteor-node-stubs": "^1.2.30"
+	},
+	"devDependencies": {
+		"@meteorjs/rspack": "3.0.0",
+		"@rspack/cli": "2.2.7",
+		"@rspack/core": "2.2.7",
+		"@rspack/dev-server": "2.2.1",
+		"@swc/core": "1.16.2",
+		"playwright": "1.65.0"
+	},
+	"meteor": {
+		"mainModule": {
+			"client": "client.js",
+			"server": "server.js"
+		},
+		"modern": true,
+		"autoInstallDeps": false
+	}
+}

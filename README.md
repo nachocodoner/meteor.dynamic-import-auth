@@ -1,6 +1,6 @@
 # wildhart:dynamic-import-auth
 
-Require a logged-in user for `/__meteor__/dynamic-import/fetch`, the endpoint every `import()` in a Meteor client
+Require a logged-in user for `/__meteor__/dynamic-import/fetch`, the endpoint Meteor-bundled `import()` in a client
 goes through. Out of the box that endpoint is public: anyone can POST a module tree and receive the compiled source
 of any lazily loaded module (route components, client-side PDF generators, method stubs, test fixtures) without
 logging in. Meteor's own `dynamic-versions.js` in the main bundle even lists the paths.
@@ -19,7 +19,15 @@ This package puts a check in front of it. Logged-in users are unaffected; everyo
 ## Setup
 
 1. `meteor add accounts-express wildhart:dynamic-import-auth`
-2. In `Meteor.settings`:
+2. Enable the cookie endpoints in your server entry point:
+
+   ```js
+   import { Accounts } from 'meteor/accounts-base';
+
+   Accounts.config({useHttpOnlyCookies: true});
+   ```
+
+3. In `Meteor.settings`, enable the browser side of the cookie flow:
 
 ```json
 {
@@ -38,6 +46,45 @@ This package puts a check in front of it. Logged-in users are unaffected; everyo
 - `useLocationOrigin` makes the client fetch from the page's own origin instead of `ROOT_URL`. If your app can be
   reached on a host that differs from `ROOT_URL` (a bare domain vs `www`, a dev tunnel), the fetch would be
   cross-origin and the cookie would not be sent. The package warns on startup when it detects the mismatch.
+
+## Rspack
+
+Meteor still bundles Atmosphere packages in a Rspack app. Their lazy modules use the Meteor endpoint above.
+To also protect Rspack's application chunks, enable the same check on the server:
+
+```js
+import { DynamicImportAuth } from 'meteor/wildhart:dynamic-import-auth';
+
+DynamicImportAuth.configure({rspack: true});
+```
+
+This is opt-in. It protects the production chunk directory (`/build-chunks/` by default), including JavaScript,
+CSS and any source maps in it. The same `authorize`, `onDenied` and `enforce` options apply to both bundlers.
+`onDenied` gets the chunk URL path in its `imports` array for a Rspack request. Use the same
+`RSPACK_CHUNKS_CONTEXT` at build time and runtime if you customize the chunk directory. Serve chunk URLs through
+Meteor on the app's origin so the login cookie is sent. If the app runs under a URL prefix, verify both Rspack's
+`output.publicPath` and your Meteor version's HttpOnly cookie endpoints under that prefix. In Meteor 3.6.1,
+the client calls the cookie endpoints at the origin root.
+
+Load the sign-in page and its dependencies eagerly. Rspack can still emit eager CSS under `/build-chunks/`.
+If the public app shell needs it, point `output.cssFilename` to a public directory outside the gated one. Keep
+the default `output.cssChunkFilename` for lazy styles. For example, in `rspack.config.js`:
+
+```js
+import { defineConfig } from '@meteorjs/rspack';
+
+export default defineConfig((Meteor) => Meteor.isClient ? {
+	output: {cssFilename: 'app-shell/[name].[contenthash].css'},
+} : {});
+```
+
+Use the same `deferUntilLoggedIn` wrapper for lazy screens. Pass `{name: 'StaffPage'}` if you want to see the
+original component name in the logs. Rspack reports failed script and stylesheet loads as `ChunkLoadError`.
+
+Protected responses sent by Meteor use `Cache-Control: private, no-store` (a rejection uses `no-store`). Purge
+any shared cache entries from an earlier deployment and exclude the chunk directory from static CDN or service
+worker caching. `enforce: false` is available for rollout and still sends `private, no-store`. The Rspack dev
+server and HMR endpoints are outside this gate. Use a production build to verify your settings.
 
 ## What the client must do: never fetch while logged out
 
@@ -85,7 +132,7 @@ Nothing pre-login may need a gated chunk. Two rules:
    the wrapper backs off (doubling from `retryDelayMs`, capped at `maxRetryDelayMs`), waits until it is ready to
    fetch again and retries, up to `retries` times (default 5), before logging an error and rejecting. Options:
    `deferUntilLoggedIn(loader, {retries, retryDelayMs, maxRetryDelayMs, name})`; `name` defaults to the file name
-   in the loader's `import()` call (read from the loader's source, which survives minification).
+   when the loader still contains a literal import path.
 
 3. **Components rendered before login completes.** Anything lazy in your root layout (an app bar item, a status
    badge, a global dialog) is requested on the very first render, well before the startup resume login has set the
@@ -148,7 +195,7 @@ import { DynamicImportAuth } from 'meteor/wildhart:dynamic-import-auth';
 DynamicImportAuth.configure({
 	// extra check for logged-in users, e.g. roles. Default: every logged-in user may fetch.
 	authorize: async (userId, req) => true,
-	// called for every request that fails the check, with the module paths it asked for. `enforced` is false in
+	// called for every request that fails the check, with its module paths or chunk URL path. `enforced` is false in
 	// report-only mode. Default: one console.warn line with method, url, address, referer and the paths.
 	onDenied: (req, imports, {enforced}) => {},
 	// let `?key=...` requests from a loopback address through (the server's own dynamic import()). Default false:
@@ -156,6 +203,8 @@ DynamicImportAuth.configure({
 	allowServerImports: false,
 	// false = report-only: failing requests are reported but still served. For the first deploy, see above.
 	enforce: true,
+	// also gate production Rspack chunks. Default false.
+	rspack: false,
 });
 ```
 
@@ -167,9 +216,9 @@ dynamic-import reads it, and `onDenied` runs once that read is complete. Rejecti
 
 ## What this does not protect
 
-Only `import()`-loaded modules go through the endpoint. Everything in the main bundle stays public whatever this
-package does, including method stubs and shared code that is imported statically. Move server logic into
-server-only modules for those; `meteor --production --extra-packages bundle-visualizer` shows what is eager.
+The main bundle and code already delivered to the browser remain accessible to that browser. Rspack decides how
+modules are grouped and the public runtime can contain chunk IDs and URLs. Keep secrets and sensitive operations
+in server-only modules, with authorization on methods and publications.
 
 ## Testing
 
@@ -180,6 +229,23 @@ meteor test-packages ./ --settings tests/settings.json
 then open `http://localhost:3000`. The server tests make real HTTP requests to the fetch endpoint (no token, cookie,
 Bearer, expired token, `authorize`, `onDenied`, `allowServerImports`, `enforce: false`); the client tests cover the readiness checks
 and `deferUntilLoggedIn`, plus one end-to-end check that the browser's HttpOnly login cookie gets a chunk through.
+
+The Rspack browser fixture builds an eager app shell and a lazy JavaScript module with CSS. Run it from a
+checkout with the local package linked into the app:
+
+```sh
+cd tests/rspack-app
+mkdir -p packages
+ln -s ../../.. packages/dynamic-import-auth
+meteor npm ci
+npx playwright install chromium
+meteor --production --settings ../settings.json
+```
+
+From a second terminal in `tests/rspack-app`, run `meteor npm test`. Set `TEST_URL` if the app runs at a different
+URL. The fixture creates two test accounts so the browser can exercise login and authorization with a real cookie.
+To check rollout behavior, set `FIXTURE_MODE=report-only` or `FIXTURE_MODE=default` in both terminals before running
+the server and test commands.
 
 ## How it works
 

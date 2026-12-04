@@ -1,4 +1,4 @@
-// Gate the dynamic-import fetch endpoint behind a logged-in user.
+// Gate the dynamic-import fetch endpoint and, optionally, Rspack chunks behind a logged-in user.
 //
 // dynamic-import registers its handler on WebAppInternals.meteorInternalHandlers, which Express runs BEFORE
 // WebApp.handlers/connectHandlers, so an ordinary app handler never sees the request. WebApp.rawConnectHandlers is
@@ -15,6 +15,7 @@
 import { Meteor } from 'meteor/meteor';
 import { WebApp } from 'meteor/webapp';
 import { createAuthMiddleware } from 'meteor/accounts-express';
+import { posix } from 'node:path';
 
 export const fetchPath = '/__meteor__/dynamic-import/fetch';
 
@@ -23,6 +24,7 @@ const config = {
 	onDenied: null,
 	allowServerImports: false,
 	enforce: true,
+	rspack: false,
 };
 
 /**
@@ -30,12 +32,13 @@ const config = {
  * @param {(userId: string, req) => boolean | Promise<boolean>} [options.authorize] extra check for logged-in users
  *   (e.g. roles). Default: every logged-in user may fetch.
  * @param {(req, imports: string[], info: {enforced: boolean}) => void} [options.onDenied] called for every request
- *   that fails the check, with the module paths it asked for. Default: console.warn one line.
+ *   that fails the check, with the module paths or chunk URL path it asked for. Default: console.warn one line.
  * @param {boolean} [options.allowServerImports] let requests with a `key` query param from a loopback address
  *   through. The server's own dynamic import() uses that key, but app code cannot verify it (dynamicImportInfo is
  *   private to the dynamic-import package), so this is opt-in. In dev behind a tunnel every request is loopback.
  * @param {boolean} [options.enforce] false = report-only: a request that fails the check is still reported
- *   (onDenied) but passed on to dynamic-import. For the first deploy, see README. Default true.
+ *   (onDenied) but still served. For the first deploy, see README. Default true.
+ * @param {boolean} [options.rspack] also require authentication for Rspack chunks in production. Default false.
  */
 const configure = (options = {}) => {
 	const wasEnforcing = config.enforce !== false;
@@ -146,8 +149,7 @@ const passAndReport = (req, next) => {
 	next();
 };
 
-const deny = async (req, res) => {
-	report(req, parseImports(await readBody(req)), true);
+const reject = (res) => {
 	// A JSON *string* body on purpose: a service worker that stores every key of a fetch response (as this
 	// package's first consumer does) then stores nothing for a rejection.
 	const body = JSON.stringify('login required');
@@ -159,16 +161,7 @@ const deny = async (req, res) => {
 	res.end(body);
 };
 
-WebApp.rawConnectHandlers.use(fetchPath, (req, res, next) => {
-	if (req.method !== 'POST') {
-		// OPTIONS preflights and the 405 for anything else are dynamic-import's job
-		next();
-		return;
-	}
-	if (config.allowServerImports && /[?&]key=/.test(req.originalUrl || req.url) && isLoopback(req)) {
-		next();
-		return;
-	}
+const requireLogin = (req, res, next, onRejected) => {
 	authenticate(req, res, async (error) => {
 		if (error) {
 			next(error);
@@ -182,11 +175,71 @@ WebApp.rawConnectHandlers.use(fetchPath, (req, res, next) => {
 		} catch (authorizeError) {
 			console.error('[dynamic-import-auth] authorize threw', authorizeError);
 		}
-		if (config.enforce === false) {
+		await onRejected(config.enforce !== false);
+	});
+};
+
+WebApp.rawConnectHandlers.use(fetchPath, (req, res, next) => {
+	if (req.method !== 'POST') {
+		// OPTIONS preflights and the 405 for anything else are dynamic-import's job
+		next();
+		return;
+	}
+	if (config.allowServerImports && /[?&]key=/.test(req.originalUrl || req.url) && isLoopback(req)) {
+		next();
+		return;
+	}
+	requireLogin(req, res, next, async (enforced) => {
+		if (!enforced) {
 			passAndReport(req, next);
 			return;
 		}
-		await deny(req, res);
+		report(req, parseImports(await readBody(req)), true);
+		reject(res);
+	});
+});
+
+const getRspackChunkPath = (req) => {
+	const context = process.env.RSPACK_CHUNKS_CONTEXT || 'build-chunks';
+	const suffix = Meteor.isAppTest ? '-app-test' : Meteor.isTest ? '-test' : '';
+	let pathname;
+	let rootPath;
+	try {
+		pathname = decodeURIComponent(req.url.split('?')[0]);
+		rootPath = decodeURIComponent(Meteor._relativeToSiteRootUrl('/')).slice(0, -1);
+	} catch (_error) {
+		return null;
+	}
+	// Raw handlers run before WebApp strips the app URL prefix or the architecture alias.
+	for (let path of [pathname, posix.normalize(pathname)]) {
+		if (rootPath && path.startsWith(`${rootPath}/`)) {
+			path = path.slice(rootPath.length);
+		}
+		path = path.replace(/^\/__(?:browser(?:\.legacy)?|cordova)(?=\/)/, '');
+		if (path.startsWith(`/${context}${suffix}/`)) {
+			return path;
+		}
+	}
+	return null;
+};
+
+WebApp.rawConnectHandlers.use((req, res, next) => {
+	// The development server also exposes its output through the HMR proxy.
+	const chunkPath = config.rspack && Meteor.isProduction && getRspackChunkPath(req);
+	if (!chunkPath) {
+		next();
+		return;
+	}
+	// WebApp's static file sender keeps an existing Cache-Control header. Set it before letting a request through,
+	// including in report-only mode, so a shared cache never stores a chunk while rolling out the gate.
+	res.setHeader('Cache-Control', 'private, no-store');
+	requireLogin(req, res, next, (enforced) => {
+		report(req, [chunkPath], enforced);
+		if (enforced) {
+			reject(res);
+			return;
+		}
+		next();
 	});
 });
 
