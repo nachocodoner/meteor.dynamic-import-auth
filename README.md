@@ -13,7 +13,8 @@ set `rspack: true` to apply the same check to production chunks.
 
 - This 2.0 branch requires the companion change to Meteor's `dynamic-import` package (locally versioned
   `0.8.3`). It provides `onBeforeFetch`, which lets the server check the requested modules before reading them.
-  The testing instructions below use a local checkout containing that change.
+  The change is available for review in the [companion Meteor branch](https://github.com/nachocodoner/meteor/tree/dynamic-import-before-fetch).
+  It has not been released. The testing instructions below use a local checkout containing that change.
 - Meteor accounts requirements: `accounts-base` 3.3.0 (the HttpOnly login cookie flow) and `accounts-express` 1.0.0
   (`createAuthMiddleware`) both first shipped in 3.5.0. Prefer 3.5.2 or later: its `accounts-base` 3.3.1 only
   exposes the `/_accounts/cookie/*` endpoints when `useHttpOnlyCookies` is on and rejects oversized bodies, and
