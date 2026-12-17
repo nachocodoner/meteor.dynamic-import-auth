@@ -138,7 +138,7 @@ const getChunkModules = async (path) => {
 };
 
 WebApp.rawConnectHandlers.use(async (req, res, next) => {
-	const path = config.rspack && Meteor.isProduction && getRspackChunkPath(req);
+	const path = config.rspack && (Meteor.isProduction || Meteor.isAppTest) && getRspackChunkPath(req);
 	if (!path) return next();
 	if (path.endsWith('.modules.json')) {
 		res.writeHead(404, {'Cache-Control': 'no-store'});

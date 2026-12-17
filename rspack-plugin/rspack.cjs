@@ -1,4 +1,5 @@
 const path = require('node:path');
+const {realpathSync} = require('node:fs');
 
 const pluginName = 'DynamicImportAuthPlugin';
 
@@ -19,13 +20,20 @@ function chunkModuleIds(chunk, root) {
 	return ids.size ? ids : null;
 }
 
-// Each sidecar travels with the production asset it describes, including source maps.
+// Each sidecar travels with the disk asset it describes, including source maps.
 module.exports = class DynamicImportAuthPlugin {
+	constructor({appTest = false} = {}) {
+		this.appTest = appTest;
+	}
+
 	apply(compiler) {
-		if (compiler.options.mode !== 'production') return;
+		// Meteor's full-app tests serve files from disk, unlike the development HMR proxy.
+		if (compiler.options.mode !== 'production' && !this.appTest) return;
 		const {Compilation, sources} = compiler.webpack;
 		const publicDir = path.resolve(compiler.context, 'public');
-		const context = process.env.RSPACK_CHUNKS_CONTEXT || 'build-chunks';
+		// Match Rspack's canonical resource paths even when the project root is a symlink.
+		const root = compiler.options.resolve?.symlinks === false ? compiler.context : realpathSync(compiler.context);
+		const context = (process.env.RSPACK_CHUNKS_CONTEXT || 'build-chunks') + (this.appTest ? '-app-test' : '');
 		compiler.hooks.thisCompilation.tap(pluginName, (compilation) => {
 			compilation.hooks.processAssets.tap({name: pluginName, stage: Compilation.PROCESS_ASSETS_STAGE_REPORT}, () => {
 				const {chunks} = compilation.getStats().toJson({
@@ -35,7 +43,7 @@ module.exports = class DynamicImportAuthPlugin {
 				});
 				const files = new Map();
 				for (const chunk of chunks) {
-					const ids = chunkModuleIds(chunk, compiler.context);
+					const ids = chunkModuleIds(chunk, root);
 					const maps = chunk.auxiliaryFiles.filter(file => file.endsWith('.map'));
 					for (const file of [...chunk.files, ...maps]) {
 						const publicPath = path.relative(publicDir, path.resolve(compiler.outputPath, file)).split(path.sep).join('/');

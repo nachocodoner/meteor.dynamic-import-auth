@@ -16,7 +16,7 @@ export interface DynamicImportAuthServerOptions {
 	/** false = report-only: requests that fail the check are reported (onDenied) but still served. For the first
 	 * deploy, see README. Default true. */
 	enforce?: boolean;
-	/** Apply the same check to production Rspack chunks. A custom authorize callback requires the companion
+	/** Apply the same check to production and full-app test Rspack chunks. A custom authorize callback requires the companion
 	 * Rspack build plugin to identify the modules in each chunk. Defaults to false. */
 	rspack?: boolean;
 }

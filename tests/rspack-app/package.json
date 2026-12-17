@@ -2,7 +2,8 @@
 	"name": "dynamic-import-auth-rspack-test",
 	"private": true,
 	"scripts": {
-		"test": "node --test browser.mjs"
+		"test": "node --test browser.mjs",
+		"test:plugin": "node --test plugin.test.cjs"
 	},
 	"dependencies": {
 		"@babel/runtime": "^7.28.4",

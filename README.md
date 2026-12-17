@@ -131,6 +131,18 @@ any shared cache entries from an earlier deployment and exclude the chunk direct
 worker caching. `enforce: false` is available for rollout and still sends `private, no-store`. The Rspack dev
 server and HMR endpoints are outside this gate. Use a production build to verify your settings.
 
+### Full-app tests
+
+Meteor 3.6 full-app tests can serve chunks from disk through the same HTTP handlers as production.
+Pass `appTest: !!Meteor.isTestFullApp` to the client plugin and enable `rspack: true` on the server.
+The plugin writes module metadata alongside the test chunks in `build-chunks-app-test` by default.
+When Rspack follows symlinks, the plugin resolves the application root too, so module IDs are the
+same whether the app was opened directly or through a symlink.
+
+The test defaults in `@meteorjs/rspack@3.0.0` make dynamic imports eager. To exercise the HTTP checks,
+restore lazy imports in the application's `rspack.config.override.js` and disable prefetch and preload
+for this test profile. Keep the initial stylesheet outside the protected directory as shown above.
+
 ## Loading screens before login
 
 With the default login policy, apply these rules:
@@ -247,7 +259,7 @@ DynamicImportAuth.configure({
 	allowServerImports: false,
 	// false = report-only: failing requests are reported but still served. For the first deploy, see above.
 	enforce: true,
-	// also gate production Rspack chunks. Default false.
+	// Also gate Rspack chunks in production and full-app tests. Default false.
 	rspack: false,
 });
 ```
@@ -270,6 +282,9 @@ meteor test-packages ./ /path/to/meteor/packages/dynamic-import --settings tests
 then open `http://localhost:3000`. The server tests make real HTTP requests to the fetch endpoint (no token, cookie,
 Bearer, expired token, `authorize`, `onDenied`, `allowServerImports`, `enforce: false`); the client tests cover the readiness checks
 and `deferUntilLoggedIn`, plus one end-to-end check that the browser's HttpOnly login cookie gets a chunk through.
+
+Run the plugin tests from `tests/rspack-app` with `meteor npm ci` and `meteor npm run test:plugin`.
+They use the fixture's Rspack dependency and do not need a running app or browser.
 
 The Rspack browser fixture builds an eager app shell and a lazy JavaScript module with CSS. Run it from a
 checkout with the local package linked into the app:
