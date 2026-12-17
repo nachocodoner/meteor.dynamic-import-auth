@@ -285,6 +285,8 @@ and `deferUntilLoggedIn`, plus one end-to-end check that the browser's HttpOnly 
 
 Run the plugin tests from `tests/rspack-app` with `meteor npm ci` and `meteor npm run test:plugin`.
 They use the fixture's Rspack dependency and do not need a running app or browser.
+The tests compile twice with a persistent cache and check that nested sources are still listed
+for both the lazy script and its source map after a cache hit.
 
 The Rspack browser fixture builds an eager app shell and a lazy JavaScript module with CSS. Run it from a
 checkout with the local package linked into the app:

@@ -38,7 +38,8 @@ module.exports = class DynamicImportAuthPlugin {
 			compilation.hooks.processAssets.tap({name: pluginName, stage: Compilation.PROCESS_ASSETS_STAGE_REPORT}, () => {
 				const {chunks} = compilation.getStats().toJson({
 					all: false, chunks: true, chunkModules: true, nestedModules: true,
-					dependentModules: true, orphanModules: true, runtimeModules: false,
+					// With all:false Rspack otherwise omits paths of cached children of concatenated modules.
+					cachedModules: true, dependentModules: true, orphanModules: true, runtimeModules: false,
 					chunkModulesSpace: Infinity, nestedModulesSpace: Infinity,
 				});
 				const files = new Map();
