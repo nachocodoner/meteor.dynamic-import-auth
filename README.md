@@ -108,6 +108,8 @@ the client calls the cookie endpoints at the origin root.
 `rspack: true` is enough for the default login check. If you supply `authorize`, also register the companion
 build plugin in the client Rspack config. The browser requests a hashed filename, so the plugin records the
 source modules in each chunk when it builds the app. A chunk with missing module information fails the check.
+If several chunks share a file, an incomplete module list in any of them invalidates the metadata for
+that file and its source map.
 
 For this branch, install the plugin from the package checkout with
 `meteor npm install -D /path/to/meteor.dynamic-import-auth/rspack-plugin`. The example also puts the eager
@@ -133,8 +135,9 @@ new DynamicImportAuthPlugin({
 });
 ```
 
-In production and full-app tests, the plugin fails the build if a source in an initial chunk matches,
-including nested sources in concatenated modules. Synthetic modules without a source path cannot be
+With this option, the plugin fails production and full-app test builds if a source in an initial chunk
+matches or Rspack reports a truncated module list for that chunk. This includes nested sources in
+concatenated modules. Synthetic modules without a source path cannot be
 classified by this check. The server still authorizes each deferred request.
 
 Rspack reports a failed script or stylesheet load as `ChunkLoadError`. Pass `{name: 'StaffPage'}` to

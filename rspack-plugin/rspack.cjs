@@ -5,14 +5,16 @@ const pluginName = 'DynamicImportAuthPlugin';
 
 function chunkModuleIds(chunk, root, isPrivateModule) {
 	const ids = new Set();
-	let complete = true;
+	let truncated = !!chunk.filteredModules;
+	let unknownSource = false;
 	// A concatenated module can contain source from several directories.
 	const pending = [...chunk.modules || []];
 	while (pending.length) {
 		const mod = pending.pop();
 		const children = mod.modules || mod.children || [];
 		// Still inspect named siblings for eager imports when a synthetic module has no source.
-		if (mod.filteredModules || mod.filteredChildren || (!mod.nameForCondition && !children.length)) complete = false;
+		if (mod.filteredModules || mod.filteredChildren) truncated = true;
+		if (!mod.nameForCondition && !children.length) unknownSource = true;
 		if (mod.nameForCondition) {
 			const relative = path.relative(root, mod.nameForCondition).split(path.sep).join('/');
 			const id = '/' + relative;
@@ -23,7 +25,10 @@ function chunkModuleIds(chunk, root, isPrivateModule) {
 		}
 		pending.push(...children);
 	}
-	return complete && ids.size ? ids : null;
+	if (truncated && chunk.initial && isPrivateModule) {
+		throw new Error(pluginName + ': incomplete module list in initial chunk: ' + chunk.files.join(', '));
+	}
+	return !truncated && !unknownSource && ids.size ? ids : null;
 }
 
 // Each sidecar travels with the disk asset it describes, including source maps.
