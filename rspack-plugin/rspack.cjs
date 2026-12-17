@@ -3,27 +3,34 @@ const {realpathSync} = require('node:fs');
 
 const pluginName = 'DynamicImportAuthPlugin';
 
-function chunkModuleIds(chunk, root) {
+function chunkModuleIds(chunk, root, isPrivateModule) {
 	const ids = new Set();
+	let complete = true;
 	// A concatenated module can contain source from several directories.
 	const pending = [...chunk.modules || []];
 	while (pending.length) {
 		const mod = pending.pop();
 		const children = mod.modules || mod.children || [];
-		if (mod.filteredModules || mod.filteredChildren || (!mod.nameForCondition && !children.length)) return null;
+		// Still inspect named siblings for eager imports when a synthetic module has no source.
+		if (mod.filteredModules || mod.filteredChildren || (!mod.nameForCondition && !children.length)) complete = false;
 		if (mod.nameForCondition) {
 			const relative = path.relative(root, mod.nameForCondition).split(path.sep).join('/');
-			ids.add('/' + relative);
+			const id = '/' + relative;
+			if (chunk.initial && isPrivateModule?.(id)) {
+				throw new Error(pluginName + ': private module in initial chunk: ' + id);
+			}
+			ids.add(id);
 		}
 		pending.push(...children);
 	}
-	return ids.size ? ids : null;
+	return complete && ids.size ? ids : null;
 }
 
 // Each sidecar travels with the disk asset it describes, including source maps.
 module.exports = class DynamicImportAuthPlugin {
-	constructor({appTest = false} = {}) {
+	constructor({appTest = false, isPrivateModule} = {}) {
 		this.appTest = appTest;
+		this.isPrivateModule = isPrivateModule;
 	}
 
 	apply(compiler) {
@@ -44,7 +51,7 @@ module.exports = class DynamicImportAuthPlugin {
 				});
 				const files = new Map();
 				for (const chunk of chunks) {
-					const ids = chunkModuleIds(chunk, root);
+					const ids = chunkModuleIds(chunk, root, this.isPrivateModule);
 					const maps = chunk.auxiliaryFiles.filter(file => file.endsWith('.map'));
 					for (const file of [...chunk.files, ...maps]) {
 						const publicPath = path.relative(publicDir, path.resolve(compiler.outputPath, file)).split(path.sep).join('/');

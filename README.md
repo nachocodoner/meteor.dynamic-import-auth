@@ -123,6 +123,20 @@ export default defineConfig((Meteor) => Meteor.isClient ? {
 } : {});
 ```
 
+If a static import or re-export pulls private code into the initial bundle, the browser already has
+that code before any lazy request. To catch this at build time, pass a synchronous `isPrivateModule`
+predicate to the plugin. Use the same slash-prefixed source paths as your server policy.
+
+```js
+new DynamicImportAuthPlugin({
+	isPrivateModule: id => id.startsWith('/imports/staff/'),
+});
+```
+
+In production and full-app tests, the plugin fails the build if a source in an initial chunk matches,
+including nested sources in concatenated modules. Synthetic modules without a source path cannot be
+classified by this check. The server still authorizes each deferred request.
+
 Rspack reports a failed script or stylesheet load as `ChunkLoadError`. Pass `{name: 'StaffPage'}` to
 `deferUntilLoggedIn` if you want the original component name in the client logs.
 

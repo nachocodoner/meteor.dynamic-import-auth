@@ -10,6 +10,23 @@ for (const mode of ['production', 'development']) {
 	test(mode + ' preserves linked and nested sources for lazy JS and maps across cached builds', async t => {
 		await checkMetadata(t, mode);
 	});
+
+	test(mode + ' rejects private code in the initial graph even through a public barrel', async t => {
+		const root = fs.mkdtempSync(join(tmpdir(), 'import-auth-entry-'));
+		t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+		fs.writeFileSync(join(root, 'index.js'), "import {value} from './catalog.js'; console.log(value());");
+		fs.writeFileSync(join(root, 'catalog.js'), "export {value} from './staff.js';");
+		fs.writeFileSync(join(root, 'staff.js'), 'export const value = () => 42;');
+		const result = await new Promise(resolve => {
+			rspack({
+				context: root, mode, entry: './index.js', output: {path: join(root, 'public')},
+				plugins: [new DynamicImportAuthPlugin({
+					appTest: mode === 'development', isPrivateModule: id => id === '/staff.js',
+				})],
+			}, (error, stats) => resolve(error?.message ?? stats.toString({all: false, errors: true})));
+		});
+		assert.match(result, /private module in initial chunk: \/staff\.js/);
+	});
 }
 
 async function checkMetadata(t, mode) {
@@ -29,7 +46,7 @@ async function checkMetadata(t, mode) {
 			context: root, mode, entry: './index.js', devtool: 'source-map',
 			cache: {type: 'persistent', storage: {type: 'filesystem', directory: join(dirPath, 'cache')}},
 			output: {path: output, filename: 'main.js', chunkFilename: context + '/[id].js'},
-			plugins: [new DynamicImportAuthPlugin({appTest})],
+			plugins: [new DynamicImportAuthPlugin({appTest, isPrivateModule: id => id.startsWith('/staff')})],
 		}, (error, stats) => error ? reject(error) : resolve(stats));
 	});
 	for (const pass of ['cold', 'warm']) {
